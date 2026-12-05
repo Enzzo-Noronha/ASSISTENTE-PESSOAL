@@ -206,6 +206,9 @@ select option{background:#302D34}
 .result:hover{border-color:#984AF6}
 .result .tag{color:#984AF6;font-size:12px;font-weight:700}
 .error{color:#FBD920;font-size:13px;font-weight:600;min-height:18px;margin-top:14px}
+.wake-custom .inline{margin-top:14px}
+.wake-custom .error{margin-top:8px;min-height:0}
+.wake-custom .error:empty{display:none}
 
 /* histórico */
 .toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px}
@@ -317,7 +320,7 @@ select option{background:#302D34}
     <!-- Voz -->
     <section class="view" data-view="voz" hidden>
       <div class="title">
-        <div><h1>Voz</h1><p>Diga “Hey Jarvis”, espere o toque e fale o comando.</p></div>
+        <div><h1>Voz</h1><p id="voz-sub">Diga “Hey Jarvis”, espere o toque e fale o comando.</p></div>
         <div class="title-actions">
           <button class="btn" id="listen-btn">Ouvir agora</button>
           <button class="ghost" id="pause-btn">Pausar escuta</button>
@@ -345,7 +348,7 @@ select option{background:#302D34}
           <p class="hint">Além dos comandos, diga “abre o” + o nome de qualquer aplicativo instalado.</p>
         </section>
         <section class="panel">
-          <div class="label">SENSIBILIDADE DO “HEY JARVIS”</div>
+          <div class="label" id="sens-label">SENSIBILIDADE DO “HEY JARVIS”</div>
           <div class="seg" id="sensitivity">
             <button data-level="baixa">Baixa</button>
             <button data-level="media">Média</button>
@@ -399,7 +402,7 @@ select option{background:#302D34}
             <button class="toggle" role="switch" aria-checked="false" data-setting="responder_falando"></button>
           </div>
           <div class="setting">
-            <div><b>Som ao reconhecer comando</b><span>Toques curtos: ao ouvir “Hey Jarvis” e ao executar.</span></div>
+            <div><b>Som ao reconhecer comando</b><span>Toques curtos: ao ouvir a frase de ativação e ao executar.</span></div>
             <button class="toggle" role="switch" aria-checked="false" data-setting="som_confirmacao"></button>
           </div>
           <label class="field"><span>Voz</span><select id="s-voz"></select></label>
@@ -414,7 +417,21 @@ select option{background:#302D34}
             </select></label>
         </section>
         <section class="panel">
-          <div class="label">JANELA E INICIALIZAÇÃO</div>
+          <div class="label">FRASE DE ATIVAÇÃO</div>
+          <div class="seg" id="wake-mode">
+            <button data-mode="hey_jarvis">“Hey Jarvis” (padrão)</button>
+            <button data-mode="frase">Frase própria</button>
+          </div>
+          <div class="wake-custom" id="wake-custom" hidden>
+            <div class="inline">
+              <input id="s-frase" maxlength="60" placeholder="Ex.: ei computador" autocomplete="off" spellcheck="false"
+                     aria-label="Frase de ativação">
+              <button class="btn" id="wake-save">Usar esta frase</button>
+            </div>
+            <div class="error" id="wake-error" role="alert"></div>
+          </div>
+          <p class="hint" id="wake-hint"></p>
+          <div class="label section-gap">JANELA E INICIALIZAÇÃO</div>
           <div class="setting">
             <div><b>Minimizar para a bandeja ao fechar</b><span>Fechar a janela deixa o JARVIS ouvindo ao lado do relógio.</span></div>
             <button class="toggle" role="switch" aria-checked="false" data-setting="minimizar_para_bandeja"></button>
@@ -448,7 +465,7 @@ select option{background:#302D34}
     </div>
     <label class="field"><span>Nome</span>
       <input id="f-nome" maxlength="40" placeholder="Ex.: Modo foco"></label>
-    <label class="field"><span>Frases de voz <em>uma por linha · diga depois de “Hey Jarvis”</em></span>
+    <label class="field"><span>Frases de voz <em>uma por linha · diga depois da frase de ativação</em></span>
       <textarea id="f-frases" rows="3" placeholder="hora de focar"></textarea></label>
     <div class="field"><span>Atalho de teclado <em>opcional · clique no campo e pressione as teclas</em></span>
       <div class="inline">
@@ -554,7 +571,7 @@ const MEDIA = { tocar_pausar: "Tocar/pausar", proxima: "Próxima faixa", anterio
 const VOLUME = { subir: "Volume +", descer: "Volume −", mudo: "Mudo" };
 const STATE_TEXT = {
   carregando: "Preparando a voz…",
-  aguardando: "Diga “Hey Jarvis”.",
+  get aguardando() { return `Diga “${wakeName()}”.`; },
   comando: "Pode falar…",
   entendendo: "Entendendo…",
   erro: "Microfone com problema.",
@@ -579,6 +596,7 @@ const state = {
   flash: null,
   notice: null,
   metricas: [],
+  wakeEditing: false,
 };
 
 function api() {
@@ -764,7 +782,7 @@ function renderListen() {
   let text = "● CARREGANDO VOZ";
   let cls = "off";
   if (state.pausado) { text = "● ESCUTA PAUSADA"; cls = "purple"; }
-  else if (estado === "aguardando") { text = "● AGUARDANDO “HEY JARVIS”"; cls = ""; }
+  else if (estado === "aguardando") { text = `● AGUARDANDO “${wakeName().toUpperCase()}”`; cls = ""; }
   else if (estado === "comando") { text = "● OUVINDO COMANDO"; cls = "purple"; }
   else if (estado === "entendendo") { text = "● ENTENDENDO"; cls = "purple"; }
   else if (estado === "erro") { text = "● MICROFONE COM PROBLEMA"; cls = "off"; }
@@ -811,7 +829,7 @@ function renderHeard() {
   const heard = state.ultima_fala;
   const card = $("#overview-heard");
   if (!heard) {
-    card.replaceChildren(h("span", { class: "muted" }, "Nada ouvido ainda. Diga “Hey Jarvis” ou clique no círculo."));
+    card.replaceChildren(h("span", { class: "muted" }, `Nada ouvido ainda. Diga “${wakeName()}” ou clique no círculo.`));
     return;
   }
   const pct = Math.round(heard.pontuacao * 100);
@@ -980,11 +998,59 @@ function renderExamples() {
   const box = $("#examples");
   box.replaceChildren();
   for (const c of state.comandos.filter((c) => c.frases.length).slice(0, 8)) {
-    box.append(h("div", { class: "example" }, h("q", {}, `Hey Jarvis… ${c.frases[0]}`), h("span", {}, c.nome)));
+    box.append(h("div", { class: "example" }, h("q", {}, `${wakeName()}… ${c.frases[0]}`), h("span", {}, c.nome)));
   }
   const app = state.comandos.flatMap((c) => c.acoes).find((a) => a.tipo === "app");
-  box.append(h("div", { class: "example" }, h("q", {}, `Hey Jarvis… abre o ${app ? app.nome.split(" /")[0] : "Spotify"}`),
+  box.append(h("div", { class: "example" }, h("q", {}, `${wakeName()}… abre o ${app ? app.nome.split(" /")[0] : "Spotify"}`),
     h("span", {}, "Abre qualquer app instalado")));
+}
+
+/* Frase de ativação: “Hey Jarvis” (padrão) ou uma frase própria em português; só a escolhida ativa. */
+function wakeName() {
+  const phrase = state.config.ativacao === "frase" ? state.config.frase_ativacao || "" : "";
+  return phrase ? phrase[0].toUpperCase() + phrase.slice(1) : "Hey Jarvis";
+}
+
+function renderWake() {
+  const custom = state.config.ativacao === "frase";
+  const editing = custom || state.wakeEditing;
+  $$("#wake-mode button").forEach((b) => b.classList.toggle("active", b.dataset.mode === (editing ? "frase" : "hey_jarvis")));
+  $("#wake-custom").hidden = !editing;
+  const input = $("#s-frase");
+  if (document.activeElement !== input && !state.wakeEditing) input.value = state.config.frase_ativacao || "";
+  $("#wake-hint").textContent = editing
+    ? "Só esta frase chama o JARVIS. Use de 2 a 4 palavras do português, como “ei computador” ou “olá assistente”: " +
+      "nomes estrangeiros como “Jarvis” o reconhecedor não conhece. Diga a frase, faça uma pausa curta e fale o comando depois do toque."
+    : "O “Hey Jarvis” é o mais preciso e já vem pronto. Prefere chamar de outro jeito? Escolha “Frase própria”.";
+
+  const name = wakeName();
+  $("#voz-sub").textContent = `Diga “${name}”, espere o toque e fale o comando.`;
+  $("#sens-label").textContent = `SENSIBILIDADE DO “${name.toUpperCase()}”`;
+  $("#mic-orb").title = `Clique para falar um comando sem dizer “${name}”`;
+}
+
+function refreshWakeTexts() {
+  renderWake();
+  renderListen();
+  renderHeard();
+  renderExamples();
+}
+
+async function saveWakePhrase() {
+  const text = $("#s-frase").value.trim();
+  const error = $("#wake-error");
+  if (!text) { error.textContent = "Escreva a frase que vai chamar o JARVIS."; return; }
+  const button = $("#wake-save");
+  button.disabled = true;
+  error.textContent = "";
+  const result = await call("save_settings", { ativacao: "frase", frase_ativacao: text });
+  button.disabled = false;
+  if (!result.ok) { error.textContent = result.erro; return; }
+  state.config = result.config;
+  state.wakeEditing = false;
+  $("#s-frase").value = state.config.frase_ativacao;
+  refreshWakeTexts();
+  toast(`Agora diga “${wakeName()}”`);
 }
 
 function renderSensitivity() {
@@ -1102,6 +1168,7 @@ function renderAll() {
   renderRecent();
   renderMetrics();
   renderSettings();
+  renderWake();
   tick();
 }
 
@@ -1426,6 +1493,23 @@ $("#s-startup").addEventListener("click", async () => {
   renderSettings();
   toast(result.ativo ? "O JARVIS vai iniciar com o Windows" : "Inicialização automática desligada");
 });
+$$("#wake-mode button").forEach((b) => b.addEventListener("click", async () => {
+  $("#wake-error").textContent = "";
+  if (b.dataset.mode === "frase") {
+    state.wakeEditing = state.config.ativacao !== "frase";
+    renderWake();
+    $("#s-frase").focus();
+    return;
+  }
+  state.wakeEditing = false;
+  if (state.config.ativacao === "frase") {
+    if (!(await saveSetting({ ativacao: "hey_jarvis" }, "Agora diga “Hey Jarvis”"))) return;
+  }
+  refreshWakeTexts();
+}));
+$("#wake-save").addEventListener("click", saveWakePhrase);
+$("#s-frase").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveWakePhrase(); } });
+$("#s-frase").addEventListener("input", () => { $("#wake-error").textContent = ""; });
 $("#test-voice").addEventListener("click", async () => { const r = await call("test_voice"); if (!r.ok) toast(r.erro); });
 $("#test-sound").addEventListener("click", () => call("test_sound"));
 $("#open-folder").addEventListener("click", () => call("open_folder"));

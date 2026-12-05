@@ -1,6 +1,10 @@
-"""Pipeline de voz do JARVIS: "Hey Jarvis" (openWakeWord em ONNX) -> gravação -> Whisper -> comando."""
+"""Pipeline de voz do JARVIS: ativação -> gravação -> Whisper -> comando.
+
+A ativação é o "Hey Jarvis" (openWakeWord em ONNX) ou uma frase livre em português (Vosk com gramática).
+"""
 from __future__ import annotations
 
+import json
 import math
 import queue
 import re
@@ -15,6 +19,9 @@ import numpy as np
 SAMPLE_RATE = 16000
 BLOCK = 1280  # 80 ms, o tamanho que o openWakeWord espera
 SENSITIVITY = {"baixa": 0.7, "media": 0.5, "alta": 0.35}
+PHRASE_CONFIDENCE = {"baixa": 0.85, "media": 0.7, "alta": 0.55}  # confiança mínima do Vosk na frase própria
+PHRASE_WORDS = (2, 4)
+VOSK_MODEL = "vosk-model-small-pt-0.3"
 COMMAND_THRESHOLD = 0.72
 APP_THRESHOLD = 0.78
 FILLERS = {"hey", "hei", "ei", "ey", "rei", "jarvis", "jarves", "jervis", "jarvi", "ok", "okay", "favor", "please"}
@@ -154,6 +161,78 @@ class WakeWord:
         return score if self.predictions >= 5 else 0.0
 
 
+def phrase_words(text: str) -> list[str]:
+    """Palavras da frase de ativação como o Vosk escreve: minúsculas, com acento, sem pontuação."""
+    return re.findall(r"[^\W\d_]+", str(text).lower())
+
+
+def vosk_model_present(path: Path) -> bool:
+    return (path / "final.mdl").exists() or (path / "am" / "final.mdl").exists()
+
+
+_vosk_models: dict[Path, object] = {}
+_vosk_lock = threading.Lock()
+
+
+def load_vosk(path: Path):
+    """Modelo do Vosk em português, carregado uma vez só (~0,5 s, ~50 MB)."""
+    with _vosk_lock:
+        if path not in _vosk_models:
+            from vosk import Model, SetLogLevel
+
+            SetLogLevel(-1)
+            if not vosk_model_present(path):
+                raise FileNotFoundError(f"modelo do Vosk não encontrado em {path}")
+            _vosk_models[path] = Model(str(path))
+        return _vosk_models[path]
+
+
+def check_phrase(model, text: str) -> tuple[str, str]:
+    """(frase normalizada, erro). O erro é "" quando a frase serve como ativação."""
+    words = phrase_words(text)
+    phrase = " ".join(words)
+    if len(words) < PHRASE_WORDS[0]:
+        return phrase, "Use pelo menos duas palavras, como “ei computador”."
+    if len(words) > PHRASE_WORDS[1]:
+        return phrase, "Use no máximo quatro palavras."
+    unknown = [w for w in dict.fromkeys(words) if model.vosk_model_find_word(w) < 0]
+    if unknown:
+        listed = ", ".join(f"“{w}”" for w in unknown)
+        return phrase, (f"O reconhecedor em português não conhece {listed}. "
+                        "Troque por palavras do português (nomes como “Jarvis” não funcionam).")
+    return phrase, ""
+
+
+class PhraseDetector:
+    """Frase de ativação livre: o Vosk só pode escolher entre a frase e [unk] (qualquer outra coisa).
+
+    Dispara quando um trecho de fala termina exatamente na frase, dita sozinha (antes dela pode haver ruído).
+    """
+
+    def __init__(self, model, phrase: str) -> None:
+        from vosk import KaldiRecognizer
+
+        self.words = phrase_words(phrase)
+        self.phrase = " ".join(self.words)
+        grammar = json.dumps([self.phrase, "[unk]"], ensure_ascii=False)
+        self.recognizer = KaldiRecognizer(model, SAMPLE_RATE, grammar)
+        self.recognizer.SetWords(True)
+
+    def reset(self) -> None:
+        self.recognizer.Reset()
+
+    def process(self, chunk: np.ndarray) -> float:
+        """Confiança (0-1) no bloco em que a frase acaba de ser reconhecida; 0 nos outros."""
+        if not self.recognizer.AcceptWaveform(chunk.astype(np.int16).tobytes()):
+            return 0.0
+        words = json.loads(self.recognizer.Result()).get("result", [])
+        while words and words[0]["word"] == "[unk]":
+            words = words[1:]
+        if [w["word"] for w in words] != self.words:
+            return 0.0
+        return float(min(w["conf"] for w in words))
+
+
 class Transcriber:
     def __init__(self, size: str, bundled: Path, cache: Path) -> None:
         from faster_whisper import WhisperModel
@@ -219,11 +298,13 @@ class VoiceEngine:
         self.restart = threading.Event()
         self.manual = threading.Event()
         self.paused = False
-        self.threshold = SENSITIVITY["media"]
+        self.sensitivity = "media"
         self.whisper_size = "base"
+        self.wake_phrase = ""  # "" = "Hey Jarvis"; senão a frase própria (só ela ativa)
         self.mute = lambda: False
         self.prompt = lambda: ""
         self.wake: WakeWord | None = None
+        self.phrase: PhraseDetector | None = None
         self.whisper: Transcriber | None = None
         self.busy = False
 
@@ -231,7 +312,23 @@ class VoiceEngine:
         threading.Thread(target=self.run, daemon=True).start()
 
     def set_sensitivity(self, level: str) -> None:
-        self.threshold = SENSITIVITY.get(level, SENSITIVITY["media"])
+        self.sensitivity = level if level in SENSITIVITY else "media"
+
+    def vosk_model(self):
+        return load_vosk(self.models_dir / VOSK_MODEL)
+
+    def set_wake_phrase(self, phrase: str) -> None:
+        """Troca a ativação na hora: "" volta ao "Hey Jarvis". Levanta exceção se o Vosk não carregar."""
+        detector = PhraseDetector(self.vosk_model(), phrase) if phrase else None
+        self.wake_phrase = detector.phrase if detector else ""
+        self.phrase = detector
+
+    def detector(self):
+        return self.phrase or self.wake
+
+    def threshold(self, detector) -> float:
+        table = PHRASE_CONFIDENCE if isinstance(detector, PhraseDetector) else SENSITIVITY
+        return table[self.sensitivity]
 
     def listen_now(self) -> None:
         self.manual.set()
@@ -243,6 +340,12 @@ class VoiceEngine:
         except Exception as error:
             self.handler.voice_state("erro", f"O modelo do “Hey Jarvis” não carregou: {error}")
             return False
+        if self.wake_phrase and self.phrase is None:
+            try:
+                self.set_wake_phrase(self.wake_phrase)
+            except Exception as error:
+                self.wake_phrase = ""
+                self.handler.voice_notice(f"A frase de ativação não carregou ({error}); usando “Hey Jarvis”.")
         for size in dict.fromkeys([self.whisper_size, "base"]):
             try:
                 self.whisper = Transcriber(size, self.models_dir, self.cache_dir)
@@ -302,7 +405,7 @@ class VoiceEngine:
                         recorder = None
                     elif result == "vazio":
                         recorder = None
-                        self.wake.reset()
+                        self.detector().reset()
                         self.handler.voice_nothing()
                     continue
                 if self.busy:
@@ -313,9 +416,10 @@ class VoiceEngine:
                     recorder = CommandRecorder([])
                     self.handler.voice_wake("manual")
                     continue
-                score = self.wake.process(chunk)
-                if score >= self.threshold and not self.mute():
-                    self.wake.reset()
+                detector = self.detector()
+                score = detector.process(chunk)
+                if score > 0 and score >= self.threshold(detector) and not self.mute():
+                    detector.reset()
                     recorder = CommandRecorder(recent)
                     self.handler.voice_wake("palavra")
 
@@ -333,7 +437,7 @@ class VoiceEngine:
             try:
                 self.handler.voice_heard(text, time.monotonic() - started)
             finally:
-                self.wake.reset()
+                self.detector().reset()
                 self.busy = False
                 if not self.paused:
                     self.handler.voice_state("aguardando")

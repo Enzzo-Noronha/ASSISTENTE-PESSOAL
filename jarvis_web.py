@@ -26,10 +26,10 @@ from PIL import Image, ImageDraw
 
 from actions import SPEAKING_TYPES, ActionError, ActionRunner, describe, launch_app, validate_action
 from speech import Speaker, play
-from voice import SENSITIVITY, VoiceEngine, best_app, best_command, open_app_request, words_of
+from voice import SENSITIVITY, VoiceEngine, best_app, best_command, check_phrase, open_app_request, phrase_words, words_of
 
 APP_NAME = "JARVIS"
-VERSION = "v11"
+VERSION = "v12"
 CONFIG_VERSION = 10
 FROZEN = getattr(sys, "frozen", False)
 ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -42,10 +42,12 @@ HISTORY_FILE = DATA_DIR / "historico.json"
 CACHE_DIR = Path(os.environ.get("LOCALAPPDATA", str(ROOT))) / APP_NAME / "models"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 STARTUP_ARG = "--inicializacao"
-INSTANCE_PORT = 47653
+INSTANCE_PORT = int(os.environ.get("JARVIS_INSTANCE_PORT", "47653"))  # outra porta só para testar lado a lado
 BOOL_SETTINGS = ("som_confirmacao", "minimizar_para_bandeja", "iniciar_minimizado", "responder_falando")
-CHOICE_SETTINGS = {"sensibilidade_ativacao": tuple(SENSITIVITY), "modelo_whisper": ("base", "small")}
-TEXT_SETTINGS = ("nome_usuario", "voz_tts")
+WAKE_MODES = ("hey_jarvis", "frase")  # "frase" = só a frase própria ativa
+CHOICE_SETTINGS = {"sensibilidade_ativacao": tuple(SENSITIVITY), "modelo_whisper": ("base", "small"),
+                   "ativacao": WAKE_MODES}
+TEXT_SETTINGS = ("nome_usuario", "voz_tts", "frase_ativacao")
 SETTINGS = (*TEXT_SETTINGS, *BOOL_SETTINGS, *CHOICE_SETTINGS)
 DEFAULTS = {
     "nome_usuario": "",
@@ -57,6 +59,8 @@ DEFAULTS = {
     "voz_tts": "",
     "sensibilidade_ativacao": "media",
     "modelo_whisper": "base",
+    "ativacao": "hey_jarvis",
+    "frase_ativacao": "",
     "comandos": [],
 }
 DEFAULT_COMMANDS = [
@@ -245,6 +249,8 @@ class Jarvis:
         self.voice = VoiceEngine(self, MODELS_DIR, CACHE_DIR)
         self.voice.whisper_size = self.config.get("modelo_whisper", "base")
         self.voice.set_sensitivity(self.config.get("sensibilidade_ativacao", "media"))
+        if self.config.get("ativacao") == "frase":
+            self.voice.wake_phrase = self.config.get("frase_ativacao", "")  # o Vosk carrega junto com os modelos
         self.voice.mute = self.speaker.busy
         self.voice.prompt = self.whisper_prompt
 
@@ -648,7 +654,33 @@ class Jarvis:
     def settings(self) -> dict:
         return {key: self.config.get(key) for key in SETTINGS}
 
+    def wake_label(self) -> str:
+        phrase = self.voice.wake_phrase
+        return phrase[:1].upper() + phrase[1:] if phrase else "Hey Jarvis"
+
+    def check_wake(self, values: dict) -> tuple[str | None, str]:
+        """Valida a troca de ativação. (frase a usar ou None se nada mudou, erro)."""
+        if "ativacao" not in values and "frase_ativacao" not in values:
+            return None, ""
+        mode = values.get("ativacao", self.config.get("ativacao", "hey_jarvis"))
+        text = values.get("frase_ativacao", self.config.get("frase_ativacao", ""))
+        if mode not in WAKE_MODES:
+            return None, "Valor inválido para ativacao."
+        if mode == "hey_jarvis":
+            values["frase_ativacao"] = " ".join(phrase_words(text))[:60]
+            return "", ""
+        try:
+            phrase, error = check_phrase(self.voice.vosk_model(), text)
+        except Exception as exc:
+            return None, f"O reconhecedor em português não carregou: {exc}"
+        values["frase_ativacao"] = phrase
+        return (None, error) if error else (phrase, "")
+
     def save_settings(self, values: dict) -> dict:
+        values = dict(values)
+        wake, error = self.check_wake(values)
+        if error:
+            return {"ok": False, "erro": error}
         with self.lock:
             for key in SETTINGS:
                 if key not in values:
@@ -667,6 +699,12 @@ class Jarvis:
             return {"ok": False, "erro": error}
         self.speaker.voice = self.config.get("voz_tts", "")
         self.voice.set_sensitivity(self.config.get("sensibilidade_ativacao", "media"))
+        if wake is not None and wake != self.voice.wake_phrase:
+            try:
+                self.voice.set_wake_phrase(wake)
+            except Exception as exc:
+                return {"ok": False, "erro": f"A frase de ativação não carregou: {exc}"}
+            self.record("sistema", f"Ativação agora é “{self.wake_label()}”", "interface")
         return {"ok": True, "config": self.settings()}
 
     def test_voice(self) -> dict:
@@ -733,7 +771,7 @@ class Jarvis:
         if self.tray and not self.tray_notified:
             self.tray_notified = True
             try:
-                self.tray.notify("O JARVIS continua ouvindo. Diga “Hey Jarvis” ou clique no ícone da bandeja.", APP_NAME)
+                self.tray.notify(f"O JARVIS continua ouvindo. Diga “{self.wake_label()}” ou clique no ícone da bandeja.", APP_NAME)
             except Exception:
                 pass
         return {"ok": True}

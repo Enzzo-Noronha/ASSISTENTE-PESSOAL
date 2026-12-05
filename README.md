@@ -7,6 +7,7 @@ A interface é uma central de comando em tela cheia, feita em HTML com [pywebvie
 ## O que ele faz
 
 - **Palavra de ativação** "Hey Jarvis", com [openWakeWord](https://github.com/dscripka/openWakeWord) rodando em `onnxruntime`.
+- **Frase de ativação própria** (Configurações > Frase de ativação): qualquer frase de 2 a 4 palavras em português, como "ei computador". Quem reconhece a frase é o [Vosk](https://alphacephei.com/vosk/), com uma gramática que só aceita a frase escolhida. Com ela ligada, só a frase própria chama o JARVIS.
 - **Transcrição local** do comando com [faster-whisper](https://github.com/SYSTRAN/faster-whisper), com o Silero VAD detectando quando você parou de falar.
 - **Comandos configuráveis**: frases, atalho de teclado e uma lista de ações:
   - abrir app, site, pasta ou programa;
@@ -38,14 +39,14 @@ Os modelos não estão no repositório porque são grandes. Coloque-os nestas pa
 |---|---|---|
 | `models/openwakeword/` | `melspectrogram.onnx`, `embedding_model.onnx`, `hey_jarvis_v0.1.onnx` | [openWakeWord v0.5.1](https://github.com/dscripka/openWakeWord/releases/tag/v0.5.1) (licença CC BY-NC-SA 4.0) |
 | `models/whisper-base/` | `config.json`, `model.bin`, `tokenizer.json`, `vocabulary.txt` | [Systran/faster-whisper-base](https://huggingface.co/Systran/faster-whisper-base) |
-| `vosk-model-small-pt-0.3/` | a pasta inteira, descompactada | [Vosk](https://alphacephei.com/vosk/models) (`vosk-model-small-pt-0.3.zip`) |
+| `models/vosk-model-small-pt-0.3/` | a pasta inteira, descompactada | [Vosk](https://alphacephei.com/vosk/models) (`vosk-model-small-pt-0.3.zip`) |
 
-Sem a pasta `whisper-base`, o faster-whisper baixa o modelo na primeira vez que for usado.
+Sem a pasta `whisper-base`, o faster-whisper baixa o modelo na primeira vez que for usado. O modelo do Vosk só é carregado quando uma frase própria está ligada. A primeira versão (`hora-de-trabalhar.py`) procura esse mesmo modelo na raiz do projeto.
 
 ## Gerar o JARVIS.exe
 
 ```powershell
-.\.voice-env\Scripts\pyinstaller.exe --noconfirm --clean --windowed --name JARVIS --collect-all webview --collect-all faster_whisper --collect-binaries ctranslate2 --collect-binaries onnxruntime --collect-binaries av --hidden-import pystray._win32 --add-data "models;models" --add-data "web;web" --distpath .\release-vN --workpath .\build-vN .\jarvis_web.py
+.\.voice-env\Scripts\pyinstaller.exe --noconfirm --clean --windowed --name JARVIS --collect-all webview --collect-all faster_whisper --collect-all vosk --collect-binaries ctranslate2 --collect-binaries onnxruntime --collect-binaries av --hidden-import pystray._win32 --add-data "models;models" --add-data "web;web" --distpath .\release-vN --workpath .\build-vN .\jarvis_web.py
 ```
 
 Depois, copie o `comandos.json` para o lado do `JARVIS.exe`. A interface edita esse arquivo, então ele guarda os seus comandos.
@@ -55,7 +56,7 @@ Depois, copie o `comandos.json` para o lado do `JARVIS.exe`. A interface edita e
 | Arquivo | Papel |
 |---|---|
 | `jarvis_web.py` | aplicativo: janela, API da página, bandeja, configuração e histórico |
-| `voice.py` | palavra de ativação, gravação, Whisper e reconhecimento dos comandos |
+| `voice.py` | ativação ("Hey Jarvis" ou frase própria), gravação, Whisper e reconhecimento dos comandos |
 | `actions.py` | tipos de ação (app, site, pasta, mídia, volume…) |
 | `speech.py` | voz em português e sons de confirmação |
 | `web/index.html` | interface |
