@@ -1,0 +1,158 @@
+{
+  "nome_usuario": "",
+  "microfone": {
+    "nome_preferido": "Microfone (AB13X USB Audio)",
+    "indice_reserva": 1
+  },
+  "som_confirmacao": true,
+  "minimizar_para_bandeja": true,
+  "iniciar_minimizado": true,
+  "comandos": [
+    {
+      "id": "trabalho",
+      "nome": "Modo trabalho",
+      "frases": [
+        "hora de trabalhar",
+        "jarvis trabalhar"
+      ],
+      "atalho": "ctrl+alt+w",
+      "acoes": [
+        {
+          "tipo": "app",
+          "nome": "ChatGPT / Codex",
+          "app_id": "OpenAI.Codex_2p2nqsd0c76g0!App"
+        },
+        {
+          "tipo": "app",
+          "nome": "Claude",
+          "app_id": "Claude_pzs8sxrjxfjjc!Claude"
+        },
+        {
+          "tipo": "app",
+          "nome": "Spotify",
+          "app_id": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"
+        }
+      ],
+      "resposta": null
+    },
+    {
+      "id": "horas",
+      "nome": "Que horas são",
+      "frases": [
+        "que horas são",
+        "me diz as horas"
+      ],
+      "atalho": "",
+      "resposta": null,
+      "acoes": [
+        {
+          "tipo": "horas"
+        }
+      ]
+    },
+    {
+      "id": "musica-tocar-pausar",
+      "nome": "Tocar ou pausar música",
+      "frases": [
+        "pausar música",
+        "tocar música",
+        "pausa a música",
+        "continua a música"
+      ],
+      "atalho": "",
+      "resposta": "",
+      "acoes": [
+        {
+          "tipo": "midia",
+          "acao": "tocar_pausar"
+        }
+      ]
+    },
+    {
+      "id": "musica-proxima",
+      "nome": "Próxima música",
+      "frases": [
+        "próxima música",
+        "pula a música"
+      ],
+      "atalho": "",
+      "resposta": "",
+      "acoes": [
+        {
+          "tipo": "midia",
+          "acao": "proxima"
+        }
+      ]
+    },
+    {
+      "id": "musica-anterior",
+      "nome": "Música anterior",
+      "frases": [
+        "música anterior",
+        "volta a música"
+      ],
+      "atalho": "",
+      "resposta": "",
+      "acoes": [
+        {
+          "tipo": "midia",
+          "acao": "anterior"
+        }
+      ]
+    },
+    {
+      "id": "volume-subir",
+      "nome": "Aumentar volume",
+      "frases": [
+        "aumentar volume",
+        "aumenta o volume",
+        "mais alto"
+      ],
+      "atalho": "",
+      "resposta": "",
+      "acoes": [
+        {
+          "tipo": "volume",
+          "acao": "subir"
+        }
+      ]
+    },
+    {
+      "id": "volume-descer",
+      "nome": "Diminuir volume",
+      "frases": [
+        "diminuir volume",
+        "abaixa o volume",
+        "mais baixo"
+      ],
+      "atalho": "",
+      "resposta": "",
+      "acoes": [
+        {
+          "tipo": "volume",
+          "acao": "descer"
+        }
+      ]
+    },
+    {
+      "id": "bloquear",
+      "nome": "Bloquear computador",
+      "frases": [
+        "bloquear computador",
+        "bloqueia o computador"
+      ],
+      "atalho": "",
+      "resposta": "Bloqueando o computador.",
+      "acoes": [
+        {
+          "tipo": "bloquear"
+        }
+      ]
+    }
+  ],
+  "responder_falando": true,
+  "voz_tts": "",
+  "sensibilidade_ativacao": "media",
+  "modelo_whisper": "base",
+  "versao_config": 10
+}

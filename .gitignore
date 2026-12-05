@@ -1,0 +1,19 @@
+# Ambientes Python
+.venv/
+.voice-env/
+__pycache__/
+*.pyc
+
+# Saídas do PyInstaller (cada versão gera release-vN e build-vN)
+build/
+build-v*/
+release/
+release-v*/
+
+# Modelos de voz: grandes demais para o Git, veja "Modelos" no README
+models/
+vosk-model-small-pt-0.3/
+vosk-model-small-pt-0.3.zip
+
+# Logs
+*.log

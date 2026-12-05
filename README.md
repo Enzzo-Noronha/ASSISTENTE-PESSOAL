@@ -1,0 +1,64 @@
+# JARVIS: assistente pessoal por voz para Windows
+
+O JARVIS é um assistente de voz em português que roda **100% no computador**, sem nuvem. Você diz **"Hey Jarvis"**, ouve um bipe e fala o comando: "hora de trabalhar", "que horas são", "abre o Spotify", "aumenta o volume"…
+
+A interface é uma central de comando em tela cheia, feita em HTML com [pywebview](https://pywebview.flowrl.com/).
+
+## O que ele faz
+
+- **Palavra de ativação** "Hey Jarvis", com [openWakeWord](https://github.com/dscripka/openWakeWord) rodando em `onnxruntime`.
+- **Transcrição local** do comando com [faster-whisper](https://github.com/SYSTRAN/faster-whisper), com o Silero VAD detectando quando você parou de falar.
+- **Comandos configuráveis**: frases, atalho de teclado e uma lista de ações:
+  - abrir app, site, pasta ou programa;
+  - mídia (tocar, pausar, próxima) e volume;
+  - bloquear a tela;
+  - dizer as horas ou falar um texto.
+- **"Abre o …"** abre qualquer app instalado pelo nome.
+- **Respostas faladas** em português, com a voz do Windows (System.Speech).
+- **Visão geral** com o círculo de voz que reage ao microfone, blocos de comandos rápidos, atividade recente e CPU, RAM e disco dos últimos 5 minutos.
+- **Histórico, editor de comandos e configurações**, ícone na bandeja e opção de iniciar com o Windows.
+
+## Rodar a partir do código
+
+Requisitos: Windows 11, Python 3.12 e um microfone.
+
+```powershell
+py -3.12 -m venv .voice-env
+.\.voice-env\Scripts\pip install -r requirements.txt
+.\.voice-env\Scripts\python jarvis_web.py
+```
+
+Na primeira execução, confirme em **Configurações > Privacidade e segurança > Microfone** que os aplicativos da área de trabalho podem usar o microfone.
+
+### Modelos
+
+Os modelos não estão no repositório porque são grandes. Coloque-os nestas pastas:
+
+| Pasta | Arquivos | Origem |
+|---|---|---|
+| `models/openwakeword/` | `melspectrogram.onnx`, `embedding_model.onnx`, `hey_jarvis_v0.1.onnx` | [openWakeWord v0.5.1](https://github.com/dscripka/openWakeWord/releases/tag/v0.5.1) (licença CC BY-NC-SA 4.0) |
+| `models/whisper-base/` | `config.json`, `model.bin`, `tokenizer.json`, `vocabulary.txt` | [Systran/faster-whisper-base](https://huggingface.co/Systran/faster-whisper-base) |
+| `vosk-model-small-pt-0.3/` | a pasta inteira, descompactada | [Vosk](https://alphacephei.com/vosk/models) (`vosk-model-small-pt-0.3.zip`) |
+
+Sem a pasta `whisper-base`, o faster-whisper baixa o modelo na primeira vez que for usado.
+
+## Gerar o JARVIS.exe
+
+```powershell
+.\.voice-env\Scripts\pyinstaller.exe --noconfirm --clean --windowed --name JARVIS --collect-all webview --collect-all faster_whisper --collect-binaries ctranslate2 --collect-binaries onnxruntime --collect-binaries av --hidden-import pystray._win32 --add-data "models;models" --add-data "web;web" --distpath .\release-vN --workpath .\build-vN .\jarvis_web.py
+```
+
+Depois, copie o `comandos.json` para o lado do `JARVIS.exe`. A interface edita esse arquivo, então ele guarda os seus comandos.
+
+## Estrutura
+
+| Arquivo | Papel |
+|---|---|
+| `jarvis_web.py` | aplicativo: janela, API da página, bandeja, configuração e histórico |
+| `voice.py` | palavra de ativação, gravação, Whisper e reconhecimento dos comandos |
+| `actions.py` | tipos de ação (app, site, pasta, mídia, volume…) |
+| `speech.py` | voz em português e sons de confirmação |
+| `web/index.html` | interface |
+| `comandos.json` | comandos e configurações |
+| `tests/` | testes: `.\.voice-env\Scripts\python -m unittest discover -s tests` |
+| `hora-de-trabalhar.py` | primeira versão, só com Vosk e Tkinter (mantida como histórico) |
