@@ -1,10 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_data_files
 from PyInstaller.utils.hooks import collect_dynamic_libs
 from PyInstaller.utils.hooks import collect_all
 
 datas = [('models', 'models'), ('web', 'web')]
 binaries = []
 hiddenimports = ['pystray._win32']
+datas += collect_data_files('piper_tts')
+binaries += collect_dynamic_libs('piper_tts')
 binaries += collect_dynamic_libs('ctranslate2')
 binaries += collect_dynamic_libs('onnxruntime')
 binaries += collect_dynamic_libs('av')

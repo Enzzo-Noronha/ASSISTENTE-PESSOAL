@@ -405,7 +405,7 @@ select option{background:#302D34}
             <div><b>Som ao reconhecer comando</b><span>Toques curtos: ao ouvir a frase de ativação e ao executar.</span></div>
             <button class="toggle" role="switch" aria-checked="false" data-setting="som_confirmacao"></button>
           </div>
-          <label class="field"><span>Voz</span><select id="s-voz"></select></label>
+          <label class="field"><span>Voz <em>a neural soa mais natural e funciona sem internet</em></span><select id="s-voz"></select></label>
           <div class="actions">
             <button class="ghost" id="test-voice">Testar voz</button>
             <button class="ghost" id="test-sound">Testar som</button>
@@ -1144,11 +1144,11 @@ function renderSettings() {
     : "Disponível apenas no JARVIS.exe.";
 
   const voices = $("#s-voz");
-  const options = [h("option", { value: "" }, "Automática (português do Brasil)")];
-  for (const v of state.vozes) options.push(h("option", { value: v.nome }, `${v.nome} · ${v.idioma}`));
+  const options = [h("option", { value: "" }, "Automática (melhor voz em português)")];
+  for (const v of state.vozes) options.push(h("option", { value: v.id || v.nome }, `${v.nome} · ${v.idioma}`));
   voices.replaceChildren(...options);
   voices.value = state.config.voz_tts || "";
-  if (!state.vozes.length) voices.replaceChildren(h("option", { value: "" }, "Nenhuma voz do Windows encontrada"));
+  if (!state.vozes.length) voices.replaceChildren(h("option", { value: "" }, "Nenhuma voz encontrada"));
   $("#s-whisper").value = state.config.modelo_whisper || "base";
 
   $("#version").textContent = state.versao ? `JARVIS ${state.versao}` : "";

@@ -15,7 +15,7 @@ A interface é uma central de comando em tela cheia, feita em HTML com [pywebvie
   - bloquear a tela;
   - dizer as horas ou falar um texto.
 - **"Abre o …"** abre qualquer app instalado pelo nome.
-- **Respostas faladas** em português, com a voz do Windows (System.Speech).
+- **Respostas faladas** com a voz neural **Faber**, do [Piper](https://github.com/OHF-Voice/piper1-gpl). Ela roda no próprio PC e gera cada frase em cerca de 0,1 s. As vozes do Windows (System.Speech) continuam como alternativa nas Configurações.
 - **Visão geral** com o círculo de voz que reage ao microfone, blocos de comandos rápidos, atividade recente e CPU, RAM e disco dos últimos 5 minutos.
 - **Histórico, editor de comandos e configurações**, ícone na bandeja e opção de iniciar com o Windows.
 
@@ -39,6 +39,7 @@ Os modelos não estão no repositório porque são grandes. Coloque-os nestas pa
 |---|---|---|
 | `models/openwakeword/` | `melspectrogram.onnx`, `embedding_model.onnx`, `hey_jarvis_v0.1.onnx` | [openWakeWord v0.5.1](https://github.com/dscripka/openWakeWord/releases/tag/v0.5.1) (licença CC BY-NC-SA 4.0) |
 | `models/whisper-base/` | `config.json`, `model.bin`, `tokenizer.json`, `vocabulary.txt` | [Systran/faster-whisper-base](https://huggingface.co/Systran/faster-whisper-base) |
+| `models/piper/` | `pt_BR-faber-medium.onnx`, `pt_BR-faber-medium.onnx.json` | [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices/tree/main/pt/pt_BR/faber/medium) (dataset CC0) |
 | `models/vosk-model-small-pt-0.3/` | a pasta inteira, descompactada | [Vosk](https://alphacephei.com/vosk/models) (`vosk-model-small-pt-0.3.zip`) |
 
 Sem a pasta `whisper-base`, o faster-whisper baixa o modelo na primeira vez que for usado. O modelo do Vosk só é carregado quando uma frase própria está ligada. A primeira versão (`hora-de-trabalhar.py`) procura esse mesmo modelo na raiz do projeto.
@@ -46,7 +47,7 @@ Sem a pasta `whisper-base`, o faster-whisper baixa o modelo na primeira vez que 
 ## Gerar o JARVIS.exe
 
 ```powershell
-.\.voice-env\Scripts\pyinstaller.exe --noconfirm --clean --windowed --name JARVIS --collect-all webview --collect-all faster_whisper --collect-all vosk --collect-binaries ctranslate2 --collect-binaries onnxruntime --collect-binaries av --hidden-import pystray._win32 --add-data "models;models" --add-data "web;web" --distpath .\release-vN --workpath .\build-vN .\jarvis_web.py
+.\.voice-env\Scripts\pyinstaller.exe --noconfirm --clean --windowed --name JARVIS --collect-all webview --collect-all faster_whisper --collect-all vosk --collect-data piper_tts --collect-binaries piper_tts --collect-binaries ctranslate2 --collect-binaries onnxruntime --collect-binaries av --hidden-import pystray._win32 --add-data "models;models" --add-data "web;web" --distpath .\release-vN --workpath .\build-vN .\jarvis_web.py
 ```
 
 Depois, copie o `comandos.json` para o lado do `JARVIS.exe`. A interface edita esse arquivo, então ele guarda os seus comandos.
@@ -58,8 +59,12 @@ Depois, copie o `comandos.json` para o lado do `JARVIS.exe`. A interface edita e
 | `jarvis_web.py` | aplicativo: janela, API da página, bandeja, configuração e histórico |
 | `voice.py` | ativação ("Hey Jarvis" ou frase própria), gravação, Whisper e reconhecimento dos comandos |
 | `actions.py` | tipos de ação (app, site, pasta, mídia, volume…) |
-| `speech.py` | voz em português e sons de confirmação |
+| `speech.py` | voz neural (Piper) ou do Windows, ajustes de pronúncia e sons de confirmação |
 | `web/index.html` | interface |
 | `comandos.json` | comandos e configurações |
 | `tests/` | testes: `.\.voice-env\Scripts\python -m unittest discover -s tests` |
 | `hora-de-trabalhar.py` | primeira versão, só com Vosk e Tkinter (mantida como histórico) |
+
+## Licenças de terceiros
+
+O piper-tts (voz neural) e o espeak-ng que ele traz são GPL-3.0. A voz Faber foi treinada com dados CC0. Os modelos do openWakeWord são CC BY-NC-SA 4.0, e o Vosk e o faster-whisper usam licenças Apache 2.0 e MIT.

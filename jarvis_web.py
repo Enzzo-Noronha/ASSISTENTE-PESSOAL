@@ -29,7 +29,7 @@ from speech import Speaker, play
 from voice import SENSITIVITY, VoiceEngine, best_app, best_command, check_phrase, open_app_request, phrase_words, words_of
 
 APP_NAME = "JARVIS"
-VERSION = "v12"
+VERSION = "v13"
 CONFIG_VERSION = 10
 FROZEN = getattr(sys, "frozen", False)
 ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -243,7 +243,7 @@ class Jarvis:
         self.installed = None
         self.tray_notified = False
 
-        self.speaker = Speaker()
+        self.speaker = Speaker(MODELS_DIR / "piper", notice=lambda message: self.record("erro", message, "sistema"))
         self.speaker.voice = self.config.get("voz_tts", "")
         self.actions = ActionRunner(self.speaker.say)
         self.voice = VoiceEngine(self, MODELS_DIR, CACHE_DIR)
