@@ -60,10 +60,18 @@ Sem a pasta `whisper-base`, o faster-whisper baixa o modelo na primeira vez que 
 ## Gerar o JARVIS.exe
 
 ```powershell
-.\.voice-env\Scripts\pyinstaller.exe --noconfirm --clean --windowed --name JARVIS --collect-all webview --collect-all faster_whisper --collect-all vosk --collect-data piper_tts --collect-binaries piper_tts --collect-binaries ctranslate2 --collect-binaries onnxruntime --collect-binaries av --hidden-import pystray._win32 --add-data "models;models" --add-data "web;web" --distpath .\release-vN --workpath .\build-vN .\jarvis_web.py
+.\.voice-env\Scripts\pyinstaller.exe --noconfirm --clean --windowed --name JARVIS --collect-all webview --collect-all faster_whisper --collect-all vosk --collect-data piper_tts --collect-binaries piper_tts --collect-binaries ctranslate2 --collect-binaries onnxruntime --collect-binaries av --hidden-import pystray._win32 --add-data "models;models" --add-data "web;web" --distpath C:\JARVIS\release-vN --workpath C:\JARVIS\build\vN .\jarvis_web.py
 ```
 
-Depois, copie o `comandos.json` para o lado do `JARVIS.exe`. A interface edita esse arquivo, então ele guarda os seus comandos.
+Gere fora do OneDrive (ou de outra pasta sincronizada): cada versão tem cerca de 600 MB, que o OneDrive tentaria enviar inteiros, e a sincronização pode travar arquivos no meio do build.
+
+Depois, copie o `comandos.json` da versão anterior para o lado do `JARVIS.exe`. A interface edita esse arquivo, então ele guarda os seus comandos.
+
+## Quando algo dá errado
+
+- Avisos e erros, inclusive os de threads e os que fecham o app, vão para `%APPDATA%\JARVIS\erros.log` (até 1 MB, com uma cópia anterior).
+- Se o JARVIS não conseguir abrir, uma janela mostra o erro e onde está o log.
+- Um `comandos.json` ou `historico.json` corrompido não impede o JARVIS de abrir: o arquivo é renomeado para `comandos.corrompido-<data>.json` ou `historico.corrompido-<data>.json` (nada se perde), o JARVIS abre com os padrões e o aviso aparece no Histórico.
 
 ## Estrutura
 
@@ -71,12 +79,14 @@ Depois, copie o `comandos.json` para o lado do `JARVIS.exe`. A interface edita e
 |---|---|
 | `jarvis_web.py` | aplicativo: janela, API da página, bandeja, configuração e histórico |
 | `voice.py` | ativação ("Hey Jarvis" ou frase própria), gravação, Whisper e reconhecimento dos comandos |
+| `routing.py` | o que fazer com a frase ouvida: comando, app, regra embutida ou IA |
 | `actions.py` | tipos de ação (app, site, pasta, mídia, volume…) |
 | `assistant.py` | pedidos livres: regras embutidas (YouTube, pesquisa, sites, mídia) e a IA pelo Ollama |
 | `speech.py` | voz neural (Piper) ou do Windows, ajustes de pronúncia e sons de confirmação |
 | `web/index.html` | interface |
 | `comandos.json` | comandos e configurações |
 | `tests/` | testes: `.\.voice-env\Scripts\python -m unittest discover -s tests` |
+| `tests/ui_harness.py` | roteiro de tela: abre a janela, simula frases e confere o resultado (precisa do Ollama; veja o início do arquivo) |
 | `hora-de-trabalhar.py` | primeira versão, só com Vosk e Tkinter (mantida como histórico) |
 
 ## Licenças de terceiros

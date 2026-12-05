@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import ctypes
 import json
+import logging
 import os
 import random
 import re
@@ -16,6 +17,7 @@ import unicodedata
 import winreg
 from collections import deque
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import keyboard
@@ -26,12 +28,13 @@ import webview
 from PIL import Image, ImageDraw
 
 from actions import SPEAKING_TYPES, ActionError, ActionRunner, describe, launch_app, validate_action
-from assistant import RANDOM_MUSIC, Brain, BrainError, rule_intent, search_url, youtube_results, youtube_url
+from assistant import RANDOM_MUSIC, Brain, BrainError, search_url, youtube_results, youtube_url
+from routing import decide
 from speech import Speaker, play
-from voice import SENSITIVITY, VoiceEngine, best_app, best_command, check_phrase, open_app_request, phrase_words, words_of
+from voice import SENSITIVITY, VoiceEngine, best_app, check_phrase, phrase_words, words_of
 
 APP_NAME = "JARVIS"
-VERSION = "v14"
+VERSION = "v15"
 CONFIG_VERSION = 10
 FROZEN = getattr(sys, "frozen", False)
 ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -92,6 +95,9 @@ ORIGINS = {"voz": "por voz", "atalho": "pelo atalho", "interface": "pela interfa
 TRANSIENT_EVENTS = {"level", "metrics", "metrics_history"}
 METRICS_INTERVAL = 2  # segundos
 METRICS_KEPT = 150  # 5 minutos de amostras para o gráfico da Visão geral
+LOG_NAME = "erros.log"  # em DATA_DIR, ao lado do histórico
+log = logging.getLogger("jarvis")
+log.addHandler(logging.NullHandler())  # sem setup_logging (testes, import): não escreve nada
 
 
 # --------------------------------------------------------------------------- helpers
@@ -105,9 +111,69 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", normalize(text)).strip("-") or "comando"
 
 
-def load_config() -> tuple[dict, bool]:
+def setup_logging() -> Path | None:
+    """O .exe não tem console: avisos e exceções não tratadas (de qualquer thread) vão para erros.log."""
+    path = DATA_DIR / LOG_NAME
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(path, maxBytes=1_000_000, backupCount=1, encoding="utf-8", delay=True)
+    except OSError:
+        return None
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(threadName)s] %(message)s"))
+    for old in log.handlers[:]:
+        log.removeHandler(old)
+        old.close()
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    log.propagate = False
+
+    def thread_hook(args):
+        if args.exc_type is not SystemExit:
+            log.error("Erro na thread %s", getattr(args.thread, "name", "?"),
+                      exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+    sys.excepthook = lambda kind, value, tb: log.critical("Erro não tratado", exc_info=(kind, value, tb))
+    threading.excepthook = thread_hook
+    return path
+
+
+def read_json(path: Path, kind: type, notices: list[str] | None, fallback: str):
+    """Conteúdo de um JSON do JARVIS, ou None se não existir.
+
+    Corrompido (ou do tipo errado): guarda uma cópia ao lado, avisa em `notices` e devolve None, para o
+    JARVIS abrir com os padrões em vez de fechar sem dizer nada.
+    """
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, kind):
+            raise ValueError(f"esperava {kind.__name__}, veio {type(data).__name__}")
+        return data
+    except ValueError as error:  # JSONDecodeError e UnicodeDecodeError são ValueError
+        backup = path.with_name(f"{path.stem}.corrompido-{datetime.now():%Y%m%d-%H%M%S}{path.suffix}")
+        try:
+            os.replace(path, backup)
+            kept = f" A cópia ficou em {backup.name}."
+        except OSError:
+            kept = ""
+        message = f"{path.name} estava corrompido ({error}) {fallback}.{kept}"
+        log.error(message)
+        if notices is not None:
+            notices.append(message)
+        return None
+
+
+def write_json(path: Path, data, indent: int | None = None) -> None:
+    """Grava num temporário e troca: se o PC desligar no meio, o arquivo antigo continua inteiro."""
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=indent), encoding="utf-8")
+    os.replace(temp, path)
+
+
+def load_config(notices: list[str] | None = None) -> tuple[dict, bool]:
     """Lê comandos.json e converte formatos antigos. Devolve (config, mudou)."""
-    data = json.loads(CONFIG.read_text(encoding="utf-8")) if CONFIG.exists() else {}
+    data = read_json(CONFIG, dict, notices, "e o JARVIS abriu com os comandos padrão") or {}
     migrated = False
     old = data.get("comandos")
     if isinstance(old, dict):  # v1-v8: {"trabalho": {...}} + "atalho_trabalho"
@@ -140,9 +206,7 @@ def load_config() -> tuple[dict, bool]:
 
 
 def write_config(config: dict) -> None:
-    temp = CONFIG.with_suffix(".tmp")
-    temp.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temp, CONFIG)
+    write_json(CONFIG, config, indent=2)
 
 
 def tray_image() -> Image.Image:
@@ -193,11 +257,12 @@ def claim_instance(show_existing: bool):
 class History:
     LIMIT = 1000
 
-    def __init__(self) -> None:
+    def __init__(self, notices: list[str] | None = None) -> None:
         self.lock = threading.Lock()
         try:
-            self.items = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            self.items = read_json(HISTORY_FILE, list, notices, "e o histórico recomeçou vazio") or []
+        except OSError as error:
+            log.warning("Não consegui ler o histórico: %s", error)
             self.items = []
 
     def add(self, kind: str, text: str, origin: str = "", detail: str = "") -> dict:
@@ -221,17 +286,19 @@ class History:
     def _save(self) -> None:
         try:
             DATA_DIR.mkdir(parents=True, exist_ok=True)
-            HISTORY_FILE.write_text(json.dumps(self.items, ensure_ascii=False), encoding="utf-8")
-        except OSError:
-            pass
+            write_json(HISTORY_FILE, self.items)
+        except OSError as error:
+            log.warning("Não consegui salvar o histórico: %s", error)
 
 
 # --------------------------------------------------------------------------- core
 
 class Jarvis:
     def __init__(self) -> None:
-        self.config, self.migrated = load_config()
-        self.history = History()
+        self.notices: list[str] = []  # arquivos corrompidos na abertura: vão para o histórico em start()
+        self.config, self.migrated = load_config(self.notices)
+        self.config_recreated = bool(self.notices)
+        self.history = History(self.notices)
         self.window = None
         self.tray = None
         self.lock = threading.RLock()
@@ -270,11 +337,14 @@ class Jarvis:
 
     def start(self, server) -> None:
         if self.migrated:
-            if self.persist() is None:
+            if self.persist() is None and not self.config_recreated:
                 self.history.add("sistema", "Configuração convertida para v10 (ações e comandos padrão)", "sistema")
         self.register_hotkeys()
         self.sync_startup()
         self.history.add("sistema", f"JARVIS {VERSION} iniciado", "sistema")
+        for notice in self.notices:
+            self.history.add("erro", notice, "sistema")
+        log.info("JARVIS %s iniciado", VERSION)
         self.voice.start()
         threading.Thread(target=self.monitor, daemon=True).start()
         threading.Thread(target=self.serve_instance, args=(server,), daemon=True).start()
@@ -325,6 +395,8 @@ class Jarvis:
         }
 
     def record(self, kind: str, text: str, origin: str, detail: str = "") -> None:
+        if kind == "erro":
+            log.warning("%s%s", text, f" ({detail})" if detail else "")
         self.emit("history", self.history.add(kind, text, origin, detail))
 
     def persist(self) -> str | None:
@@ -544,45 +616,34 @@ class Jarvis:
         return self.command_apps() + [a for a in (self.installed or []) if a["app_id"] not in seen]
 
     def voice_heard(self, text: str, seconds: float) -> None:
-        """Ordem: comando cadastrado ou app > regras embutidas (YouTube, pesquisa, site) > IA > "não entendi"."""
-        if not words_of(text):
+        """Executa o que routing.decide escolheu; o que ninguém entendeu localmente vai para a IA."""
+        decision = decide(text, self.commands, self.app_candidates())
+        if decision.tipo == "nada":
             self.voice_nothing()
             return
-        command, score = best_command(text, self.commands)
-        app, app_score = None, 0.0
-        query = open_app_request(text)
-        if query:
-            app, app_score = best_app(query, self.app_candidates())
-        use_app = app is not None and (command is None or app_score > score)
-        # Uma regra "forte" ("toca X no YouTube") vale mais que um comando só parecido; frase idêntica ganha sempre.
-        rule = rule_intent(text) if max(score, app_score) < 1.0 else None
-        if rule and not rule["forte"] and (command or use_app):
-            rule = None
-        if rule:
-            self.run_intent(rule, text, seconds, "regras")
+        if decision.tipo == "regra":
+            self.run_intent(decision.intent, text, seconds, "regras")
             return
-        if use_app:
-            label, score = f"Abrir {app['nome']}", app_score
-        else:
-            label = command["nome"] if command else None
-        if label:
-            self.last_heard = {"texto": text, "comando": label, "pontuacao": round(score, 2), "segundos": round(seconds, 1)}
+        if decision.tipo in ("app", "comando"):
+            label = f"Abrir {decision.app['nome']}" if decision.app else decision.command["nome"]
+            self.last_heard = {"texto": text, "comando": label, "pontuacao": round(decision.score, 2),
+                               "segundos": round(seconds, 1)}
             self.emit("heard", self.last_heard)
-        if use_app:
-            self.open_app_by_voice(app, text)
-        elif command:
-            self.run_command(command["id"], "voz", heard=text)
-        else:
-            intent, source = self.understand(text) if self.config.get("ia_ativa", True) else (None, "")
-            if intent and intent["acao"] != "nenhuma":
-                self.run_intent(intent, text, seconds, source)
-                return
-            self.last_heard = {"texto": text, "comando": None, "pontuacao": round(score, 2),
-                               "segundos": round(seconds, 1), "fonte": source}
-            self.emit("heard", self.last_heard)
-            self.record("fala", text, "voz", f"Não entendi ({source})" if source else "Nenhum comando reconhecido")
-            play("erro")
-            self.respond("Desculpe, não entendi." if not source else "Desculpe, isso eu não consigo fazer.")
+            if decision.app:
+                self.open_app_by_voice(decision.app, text)
+            else:
+                self.run_command(decision.command["id"], "voz", heard=text)
+            return
+        intent, source = self.understand(text) if self.config.get("ia_ativa", True) else (None, "")
+        if intent and intent["acao"] != "nenhuma":
+            self.run_intent(intent, text, seconds, source)
+            return
+        self.last_heard = {"texto": text, "comando": None, "pontuacao": round(decision.score, 2),
+                           "segundos": round(seconds, 1), "fonte": source}
+        self.emit("heard", self.last_heard)
+        self.record("fala", text, "voz", f"Não entendi ({source})" if source else "Nenhum comando reconhecido")
+        play("erro")
+        self.respond("Desculpe, não entendi." if not source else "Desculpe, isso eu não consigo fazer.")
 
     # ---- pedidos livres (assistant.py)
     def cloud_usable(self) -> bool:
@@ -1019,7 +1080,23 @@ class Api:
         return {"ok": True}
 
 
+def fatal(error: BaseException) -> None:
+    """Falha antes de a janela abrir: registra e mostra uma caixa de aviso (sem console, ninguém veria)."""
+    log.critical("O JARVIS não conseguiu abrir", exc_info=error)
+    message = f"O JARVIS não conseguiu abrir.\n\n{error}\n\nDetalhes em {DATA_DIR / LOG_NAME}"
+    ctypes.windll.user32.MessageBoxW(None, message, APP_NAME, 0x10)  # 0x10 = ícone de erro
+
+
 def main() -> None:
+    setup_logging()
+    try:
+        run_app()
+    except Exception as error:
+        fatal(error)
+        os._exit(1)
+
+
+def run_app() -> None:
     from_startup = STARTUP_ARG in sys.argv
     server, already_running = claim_instance(show_existing=not from_startup)
     if already_running:

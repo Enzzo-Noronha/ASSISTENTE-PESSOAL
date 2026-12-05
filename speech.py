@@ -216,8 +216,8 @@ class Speaker:
             self._speaking.set()
             try:
                 self._speak(text, synth)
-            except Exception:
-                pass
+            except Exception as error:  # ex.: a voz do Windows escolhida foi desinstalada
+                self.notice(f"Não consegui falar “{text[:40]}”: {error}")
             finally:
                 self._last_end = time.monotonic()
                 self._speaking.clear()
