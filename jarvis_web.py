@@ -5,6 +5,7 @@ import copy
 import ctypes
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -25,11 +26,12 @@ import webview
 from PIL import Image, ImageDraw
 
 from actions import SPEAKING_TYPES, ActionError, ActionRunner, describe, launch_app, validate_action
+from assistant import RANDOM_MUSIC, Brain, BrainError, rule_intent, search_url, youtube_results, youtube_url
 from speech import Speaker, play
 from voice import SENSITIVITY, VoiceEngine, best_app, best_command, check_phrase, open_app_request, phrase_words, words_of
 
 APP_NAME = "JARVIS"
-VERSION = "v13"
+VERSION = "v14"
 CONFIG_VERSION = 10
 FROZEN = getattr(sys, "frozen", False)
 ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -43,11 +45,13 @@ CACHE_DIR = Path(os.environ.get("LOCALAPPDATA", str(ROOT))) / APP_NAME / "models
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 STARTUP_ARG = "--inicializacao"
 INSTANCE_PORT = int(os.environ.get("JARVIS_INSTANCE_PORT", "47653"))  # outra porta só para testar lado a lado
-BOOL_SETTINGS = ("som_confirmacao", "minimizar_para_bandeja", "iniciar_minimizado", "responder_falando")
+BOOL_SETTINGS = ("som_confirmacao", "minimizar_para_bandeja", "iniciar_minimizado", "responder_falando",
+                 "ia_ativa", "ia_nuvem")
 WAKE_MODES = ("hey_jarvis", "frase")  # "frase" = só a frase própria ativa
 CHOICE_SETTINGS = {"sensibilidade_ativacao": tuple(SENSITIVITY), "modelo_whisper": ("base", "small"),
                    "ativacao": WAKE_MODES}
-TEXT_SETTINGS = ("nome_usuario", "voz_tts", "frase_ativacao")
+TEXT_SETTINGS = ("nome_usuario", "voz_tts", "frase_ativacao", "ia_modelo_local", "ia_modelo_nuvem")
+CLOUD_RETRY = 300  # segundos sem tentar a nuvem depois de uma falha (sem créditos, sem internet...)
 SETTINGS = (*TEXT_SETTINGS, *BOOL_SETTINGS, *CHOICE_SETTINGS)
 DEFAULTS = {
     "nome_usuario": "",
@@ -61,6 +65,10 @@ DEFAULTS = {
     "modelo_whisper": "base",
     "ativacao": "hey_jarvis",
     "frase_ativacao": "",
+    "ia_ativa": True,  # pedidos livres: o que não for comando vai para a IA do Ollama
+    "ia_nuvem": True,  # tenta primeiro o modelo da nuvem; se falhar, usa o local
+    "ia_modelo_local": "qwen2.5:1.5b",
+    "ia_modelo_nuvem": "glm-5.3-flash:cloud",
     "comandos": [],
 }
 DEFAULT_COMMANDS = [
@@ -242,6 +250,8 @@ class Jarvis:
         self.hotkey_handles: list = []
         self.installed = None
         self.tray_notified = False
+        self.brain = Brain()
+        self.local_error = ""
 
         self.speaker = Speaker(MODELS_DIR / "piper", notice=lambda message: self.record("erro", message, "sistema"))
         self.speaker.voice = self.config.get("voz_tts", "")
@@ -482,7 +492,9 @@ class Jarvis:
         for command in self.commands:
             names.extend(command.get("frases", [])[:1] or [command["nome"]])
         names.extend(a["nome"] for a in self.command_apps())
-        return ("JARVIS. " + ", ".join(dict.fromkeys(n for n in names if n)) + ".")[:220]
+        # Frases em português: "YouTube, Google" soltos puxavam o Whisper para o inglês ("abre o" virou "Apple").
+        intro = "JARVIS, abre o YouTube, toca uma música, pesquisa no Google. "
+        return (intro + ", ".join(dict.fromkeys(n for n in names if n)) + ".")[:240]
 
     def resolve_device(self):
         devices = input_devices()
@@ -527,7 +539,12 @@ class Jarvis:
         self.record("erro", message, "sistema")
         self.emit("activity", message)
 
+    def app_candidates(self) -> list[dict]:
+        seen = {a["app_id"] for a in self.command_apps()}
+        return self.command_apps() + [a for a in (self.installed or []) if a["app_id"] not in seen]
+
     def voice_heard(self, text: str, seconds: float) -> None:
+        """Ordem: comando cadastrado ou app > regras embutidas (YouTube, pesquisa, site) > IA > "não entendi"."""
         if not words_of(text):
             self.voice_nothing()
             return
@@ -535,31 +552,159 @@ class Jarvis:
         app, app_score = None, 0.0
         query = open_app_request(text)
         if query:
-            seen = {a["app_id"] for a in self.command_apps()}
-            candidates = self.command_apps() + [a for a in (self.installed or []) if a["app_id"] not in seen]
-            app, app_score = best_app(query, candidates)
+            app, app_score = best_app(query, self.app_candidates())
         use_app = app is not None and (command is None or app_score > score)
+        # Uma regra "forte" ("toca X no YouTube") vale mais que um comando só parecido; frase idêntica ganha sempre.
+        rule = rule_intent(text) if max(score, app_score) < 1.0 else None
+        if rule and not rule["forte"] and (command or use_app):
+            rule = None
+        if rule:
+            self.run_intent(rule, text, seconds, "regras")
+            return
         if use_app:
             label, score = f"Abrir {app['nome']}", app_score
         else:
             label = command["nome"] if command else None
-        self.last_heard = {"texto": text, "comando": label, "pontuacao": round(score, 2), "segundos": round(seconds, 1)}
-        self.emit("heard", self.last_heard)
+        if label:
+            self.last_heard = {"texto": text, "comando": label, "pontuacao": round(score, 2), "segundos": round(seconds, 1)}
+            self.emit("heard", self.last_heard)
         if use_app:
             self.open_app_by_voice(app, text)
         elif command:
             self.run_command(command["id"], "voz", heard=text)
         else:
-            self.record("fala", text, "voz", "Nenhum comando reconhecido")
+            intent, source = self.understand(text) if self.config.get("ia_ativa", True) else (None, "")
+            if intent and intent["acao"] != "nenhuma":
+                self.run_intent(intent, text, seconds, source)
+                return
+            self.last_heard = {"texto": text, "comando": None, "pontuacao": round(score, 2),
+                               "segundos": round(seconds, 1), "fonte": source}
+            self.emit("heard", self.last_heard)
+            self.record("fala", text, "voz", f"Não entendi ({source})" if source else "Nenhum comando reconhecido")
             play("erro")
-            self.respond("Desculpe, não entendi.")
+            self.respond("Desculpe, não entendi." if not source else "Desculpe, isso eu não consigo fazer.")
 
-    def open_app_by_voice(self, app: dict, heard: str) -> None:
+    # ---- pedidos livres (assistant.py)
+    def cloud_usable(self) -> bool:
+        return (self.config.get("ia_nuvem", True) and bool(self.config.get("ia_modelo_nuvem"))
+                and time.time() >= self.brain.cloud_retry_at)
+
+    def understand(self, text: str) -> tuple[dict | None, str]:
+        """Pergunta à IA: nuvem primeiro (se ligada), depois a local. (intenção, de onde veio) ou (None, "")."""
+        self.set_listen_state("pensando")
+        user = self.config.get("nome_usuario", "")
+        if self.cloud_usable():
+            model = self.config["ia_modelo_nuvem"]
+            try:
+                intent = self.brain.ask(model, text, user, timeout=12)
+                self.brain.cloud_error = ""
+                return intent, f"IA na nuvem · {model}"
+            except BrainError as error:
+                self.brain.cloud_retry_at = time.time() + CLOUD_RETRY
+                if str(error) != self.brain.cloud_error:
+                    self.brain.cloud_error = str(error)
+                    self.voice_notice(f"IA na nuvem indisponível ({error}); usando a IA local.")
+        model = self.config.get("ia_modelo_local", "")
+        if not model:
+            return None, ""
+        try:
+            intent = self.brain.ask(model, text, user, timeout=45)
+            self.local_error = ""
+            return intent, f"IA local · {model}"
+        except BrainError as error:
+            if str(error) != self.local_error:
+                self.local_error = str(error)
+                self.voice_notice(f"IA local indisponível: {error}.")
+            return None, ""
+
+    def run_intent(self, intent: dict, heard: str, seconds: float, source: str) -> None:
+        """Faz o que a regra ou a IA entendeu: YouTube, mídia/volume, pesquisar, abrir site/app ou responder."""
+        action = intent["acao"]
+        target, say, label = None, "", ""  # target() devolve o endereço a abrir
+        step = None  # ou uma ação do actions.py (mídia e volume)
+        if action in ("midia", "volume"):
+            step = {"tipo": action, "acao": intent["controle"]}
+            label = describe(step)  # sem fala: a música já está tocando
+        elif action == "youtube":
+            query = intent.get("busca", "")
+            surprise = intent.get("aleatoria") or not query
+            if surprise:
+                query = random.choice(RANDOM_MUSIC)
+            if intent.get("modo") == "pesquisar":
+                label, say = f"YouTube: buscar {query}", f"Procurando {query} no YouTube."
+                target = lambda: youtube_results(query)
+            else:
+                label = f"YouTube: {query}"
+                say = f"Tocando uma seleção de {query} no YouTube." if surprise else f"Tocando {query} no YouTube."
+                target = lambda: youtube_url(query, mix=surprise)
+        elif action == "pesquisar":
+            query = intent.get("busca") or heard
+            label, say = f"Pesquisar: {query}", f"Pesquisando {query}."
+            target = lambda: search_url(query)
+        elif action == "site":
+            try:
+                url = validate_action({"tipo": "site", "url": intent.get("url", "")})["url"]
+            except ActionError:
+                url = ""
+            if url:
+                name = intent.get("nome") or describe({"tipo": "site", "url": url})
+                label, say, target = f"Site: {name}", f"Abrindo {name}.", lambda: url
+        elif action == "abrir_app":
+            app, _ = best_app(words_of(intent.get("nome", "")), self.app_candidates())
+            if app:
+                self.last_heard = {"texto": heard, "comando": f"Abrir {app['nome']}", "pontuacao": None,
+                                   "segundos": round(seconds, 1), "fonte": source}
+                self.emit("heard", self.last_heard)
+                self.open_app_by_voice(app, heard, source)
+                return
+            say, label = f"Não encontrei o programa {intent.get('nome', '')}.", ""
+        elif action == "responder":
+            label, say = "Resposta", intent.get("resposta", "")
+
+        self.last_heard = {"texto": heard, "comando": label or None, "pontuacao": None, "segundos": round(seconds, 1),
+                           "fonte": source, "resposta": say if action == "responder" else ""}
+        self.emit("heard", self.last_heard)
+        if not label:  # a IA entendeu algo que não dá para fazer
+            self.record("fala", heard, "voz", say or f"Não consegui fazer ({source})")
+            play("erro")
+            self.respond(say or "Desculpe, isso eu não consigo fazer.")
+            return
+        if action != "responder" and self.config.get("som_confirmacao", True):
+            play("confirmado")
+        self.respond(say)
+        failure = ""
+        try:
+            if step:
+                self.actions.run(step)
+            elif target:
+                self.actions.system.open(target())
+        except Exception as error:
+            failure = f"{label}: {error}"
+        detail = f'Ouvi "{heard}" · {source}'
+        if action == "responder":
+            self.record("comando", say, "voz", detail)
+            self.emit("activity", say)
+        else:
+            self.record("comando", label, "voz", detail)
+            self.emit("activity", f"{label} · {source}.")
+        self.emit("command", {"id": None, "nome": label, "origem": "voz"})
+        if failure:
+            self.record("erro", failure, "sistema")
+            self.emit("activity", f"Falhou: {failure}")
+
+    def ai_status(self) -> dict:
+        try:
+            models = self.brain.models()
+        except BrainError as error:
+            return {"ok": False, "erro": str(error), "local": [], "nuvem": []}
+        return {"ok": True, **models, "erro_nuvem": self.brain.cloud_error, "erro_local": self.local_error}
+
+    def open_app_by_voice(self, app: dict, heard: str, source: str = "") -> None:
         if self.config.get("som_confirmacao", True):
             play("confirmado")
         self.respond(f"Abrindo {app['nome']}.")
         launch_app(app["app_id"])
-        self.record("app", f"Abrir {app['nome']}", "voz", f'Ouvi "{heard}"')
+        self.record("app", f"Abrir {app['nome']}", "voz", f'Ouvi "{heard}"' + (f" · {source}" if source else ""))
         self.emit("command", {"id": None, "nome": f"Abrir {app['nome']}", "origem": "voz"})
         self.emit("activity", f"{app['nome']} aberto por voz.")
 
@@ -854,6 +999,7 @@ class Api:
     def save_settings(self, values): return self._jarvis.save_settings(values)
     def set_startup(self, enabled): return self._jarvis.set_startup(enabled)
     def test_voice(self): return self._jarvis.test_voice()
+    def ai_status(self): return self._jarvis.ai_status()
     def minimize(self): return self._jarvis.hide_window()
 
     def test_sound(self):

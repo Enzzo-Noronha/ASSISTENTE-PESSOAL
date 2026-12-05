@@ -1,6 +1,6 @@
 # JARVIS: assistente pessoal por voz para Windows
 
-O JARVIS é um assistente de voz em português que roda **100% no computador**, sem nuvem. Você diz **"Hey Jarvis"**, ouve um bipe e fala o comando: "hora de trabalhar", "que horas são", "abre o Spotify", "aumenta o volume"…
+O JARVIS é um assistente de voz em português que roda **no computador**: voz, reconhecimento e comandos funcionam sem internet. Você diz **"Hey Jarvis"**, ouve um bipe e fala o que quiser: "hora de trabalhar", "abre o Spotify", "toca Djavan no YouTube", "pesquisa a previsão do tempo", "quanto é 15 vezes 12"… A IA dos pedidos livres é opcional e pode rodar no próprio PC.
 
 A interface é uma central de comando em tela cheia, feita em HTML com [pywebview](https://pywebview.flowrl.com/).
 
@@ -15,6 +15,17 @@ A interface é uma central de comando em tela cheia, feita em HTML com [pywebvie
   - bloquear a tela;
   - dizer as horas ou falar um texto.
 - **"Abre o …"** abre qualquer app instalado pelo nome.
+- **Pedidos livres**, sem cadastrar comando. O JARVIS tenta nesta ordem:
+  1. os comandos cadastrados;
+  2. regras embutidas, na hora e sem IA:
+     - "toca Coldplay no YouTube" abre e já toca o primeiro vídeo;
+     - "coloca uma música aleatória" abre um Mix variado;
+     - "pesquisa …" abre o Google;
+     - "abre o site do G1";
+     - "toca a próxima", "aumenta o som";
+  3. a IA pelo [Ollama](https://ollama.com), que responde perguntas ("qual é a capital da Austrália") e entende pedidos vagos ("bota um som aí"). Primeiro tenta um modelo da nuvem do Ollama, se estiver ligado e a conta tiver créditos; se falhar, usa um modelo local (padrão `qwen2.5:1.5b`, cerca de 1 GB de RAM enquanto está carregado).
+
+  Tudo isso se ajusta em Configurações > Inteligência.
 - **Respostas faladas** com a voz neural **Faber**, do [Piper](https://github.com/OHF-Voice/piper1-gpl). Ela roda no próprio PC e gera cada frase em cerca de 0,1 s. As vozes do Windows (System.Speech) continuam como alternativa nas Configurações.
 - **Visão geral** com o círculo de voz que reage ao microfone, blocos de comandos rápidos, atividade recente e CPU, RAM e disco dos últimos 5 minutos.
 - **Histórico, editor de comandos e configurações**, ícone na bandeja e opção de iniciar com o Windows.
@@ -30,6 +41,8 @@ py -3.12 -m venv .voice-env
 ```
 
 Na primeira execução, confirme em **Configurações > Privacidade e segurança > Microfone** que os aplicativos da área de trabalho podem usar o microfone.
+
+Para os pedidos livres com IA, instale o [Ollama](https://ollama.com/download) e baixe um modelo: `ollama pull qwen2.5:1.5b`. Para usar a nuvem do Ollama, entre na conta com `ollama signin`; os modelos da nuvem precisam de créditos ou de assinatura. Sem o Ollama, os comandos e as regras embutidas continuam funcionando.
 
 ### Modelos
 
@@ -59,6 +72,7 @@ Depois, copie o `comandos.json` para o lado do `JARVIS.exe`. A interface edita e
 | `jarvis_web.py` | aplicativo: janela, API da página, bandeja, configuração e histórico |
 | `voice.py` | ativação ("Hey Jarvis" ou frase própria), gravação, Whisper e reconhecimento dos comandos |
 | `actions.py` | tipos de ação (app, site, pasta, mídia, volume…) |
+| `assistant.py` | pedidos livres: regras embutidas (YouTube, pesquisa, sites, mídia) e a IA pelo Ollama |
 | `speech.py` | voz neural (Piper) ou do Windows, ajustes de pronúncia e sons de confirmação |
 | `web/index.html` | interface |
 | `comandos.json` | comandos e configurações |

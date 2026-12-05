@@ -242,11 +242,24 @@ select option{background:#302D34}
 .toggle:disabled{opacity:.4;cursor:not-allowed}
 .section-gap{margin-top:30px}
 .actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.ia-body{display:grid;grid-template-columns:1fr 1fr;gap:8px 36px;align-items:start}
+.ia-body>div>.setting:first-child{border-top:0}
+.ia-models{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.ia-models .field{margin-top:12px}
+.ia-status{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:13px;color:#d7d0dc;min-height:20px}
+.ia-status .dot{width:9px;height:9px;border-radius:50%;background:#6f6975;flex:none}
+.ia-status.ok .dot{background:#FBD920}
+.ia-status.warn .dot{background:#984AF6}
+.ia-status .link{margin:0 0 0 auto;padding:0}
+.ia-note{margin-top:6px;font-size:12px;color:#c9a6fb;min-height:0}
+.ia-note:empty{display:none}
+.heard .answer{flex-basis:100%;color:#d7d0dc;font-size:13px;line-height:1.45}
+.heard .src{color:#aaa5af;font-size:12px}
 
 #toast{position:fixed;right:28px;bottom:28px;background:#FBD920;color:#29272C;font-weight:700;padding:12px 18px;border-radius:12px;font-size:13px;opacity:0;transform:translateY(8px);transition:opacity .2s,transform .2s;pointer-events:none;z-index:20}
 #toast.show{opacity:1;transform:none}
 
-@media(max-width:900px){#app{grid-template-columns:1fr}aside{display:none}main{padding:22px}.grid,.bottom,.grid.even{grid-template-columns:1fr}}
+@media(max-width:900px){#app{grid-template-columns:1fr}aside{display:none}main{padding:22px}.grid,.bottom,.grid.even,.ia-body{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -345,7 +358,7 @@ select option{background:#302D34}
         <section class="panel">
           <div class="label">COMO FALAR COM O JARVIS</div>
           <div id="examples" style="margin-top:8px"></div>
-          <p class="hint">Além dos comandos, diga “abre o” + o nome de qualquer aplicativo instalado.</p>
+          <p class="hint">Não precisa decorar comandos: peça do seu jeito. O que não for um comando vai para as regras do JARVIS e, se ligada, para a IA (Configurações → Inteligência).</p>
         </section>
         <section class="panel">
           <div class="label" id="sens-label">SENSIBILIDADE DO “HEY JARVIS”</div>
@@ -452,6 +465,30 @@ select option{background:#302D34}
           <p class="hint" id="version"></p>
         </section>
       </div>
+      <section class="panel">
+        <div class="label">INTELIGÊNCIA · PEDIDOS LIVRES</div>
+        <div class="ia-body">
+          <div>
+            <div class="setting">
+              <div><b>Entender pedidos livres</b><span>O que não for um comando vai para a IA do Ollama: tocar no YouTube, pesquisar, abrir sites e apps, responder perguntas.</span></div>
+              <button class="toggle" role="switch" aria-checked="false" data-setting="ia_ativa"></button>
+            </div>
+            <div class="setting">
+              <div><b>Usar a IA na nuvem primeiro</b><span>Mais esperta; precisa de internet e de créditos no Ollama. Se falhar, o JARVIS usa a IA local.</span></div>
+              <button class="toggle" role="switch" aria-checked="false" data-setting="ia_nuvem"></button>
+            </div>
+          </div>
+          <div>
+            <div class="ia-models">
+              <label class="field"><span>Modelo local <em>roda no seu PC</em></span><select id="s-ia-local"></select></label>
+              <label class="field"><span>Modelo na nuvem</span><select id="s-ia-nuvem"></select></label>
+            </div>
+            <div class="ia-status" id="ia-status" role="status"><i class="dot"></i><span>Verificando o Ollama…</span></div>
+            <div class="ia-note" id="ia-note"></div>
+            <p class="hint">Tocar no YouTube, pesquisar e abrir sites funcionam mesmo sem IA. Pedidos para a IA local ficam no seu PC; os da nuvem vão para o Ollama.</p>
+          </div>
+        </div>
+      </section>
     </section>
   </main>
 </div>
@@ -574,6 +611,7 @@ const STATE_TEXT = {
   get aguardando() { return `Diga “${wakeName()}”.`; },
   comando: "Pode falar…",
   entendendo: "Entendendo…",
+  pensando: "Pensando…",
   erro: "Microfone com problema.",
 };
 
@@ -597,6 +635,7 @@ const state = {
   notice: null,
   metricas: [],
   wakeEditing: false,
+  ia: null,
 };
 
 function api() {
@@ -652,6 +691,7 @@ function show(view) {
   $$(".view").forEach((v) => (v.hidden = v.dataset.view !== view));
   if (view === "historico") renderHistory();
   if (view === "overview") renderMetrics();
+  if (view === "config") refreshAI();
 }
 
 function primaryCommand() {
@@ -785,6 +825,7 @@ function renderListen() {
   else if (estado === "aguardando") { text = `● AGUARDANDO “${wakeName().toUpperCase()}”`; cls = ""; }
   else if (estado === "comando") { text = "● OUVINDO COMANDO"; cls = "purple"; }
   else if (estado === "entendendo") { text = "● ENTENDENDO"; cls = "purple"; }
+  else if (estado === "pensando") { text = "● PENSANDO"; cls = "purple"; }
   else if (estado === "erro") { text = "● MICROFONE COM PROBLEMA"; cls = "off"; }
   const badge = $("#badge");
   badge.textContent = text;
@@ -800,14 +841,15 @@ function renderListen() {
   orb.classList.toggle("paused", off);
   orb.classList.toggle("loading", !off && estado === "carregando");
   orb.classList.toggle("listening", !off && estado === "comando");
-  orb.classList.toggle("thinking", !off && estado === "entendendo");
+  const busy = estado === "entendendo" || estado === "pensando";
+  orb.classList.toggle("thinking", !off && busy);
   const iconName = off ? "micOff" : "mic";
   const core = $("#orb-icon");
   if (core.dataset.icon !== iconName) {
     core.dataset.icon = iconName;
     core.replaceChildren(icon(iconName, 46));
   }
-  if (off || estado === "carregando" || estado === "entendendo") orb.style.setProperty("--lvl", 0);
+  if (off || estado === "carregando" || busy) orb.style.setProperty("--lvl", 0);
 
   $("#pause-btn").textContent = state.pausado ? "Retomar escuta" : "Pausar escuta";
   $("#listen-btn").disabled = state.pausado || estado !== "aguardando";
@@ -832,17 +874,21 @@ function renderHeard() {
     card.replaceChildren(h("span", { class: "muted" }, `Nada ouvido ainda. Diga “${wakeName()}” ou clique no círculo.`));
     return;
   }
-  const pct = Math.round(heard.pontuacao * 100);
+  // Comandos mostram a semelhança; pedidos livres mostram quem entendeu (regras, IA local ou nuvem).
+  const pct = Math.round((heard.pontuacao || 0) * 100);
+  const how = heard.fonte ? `entendido por ${heard.fonte.replace(/^regras$/, "regras do JARVIS")}` : `${pct}% de semelhança`;
   $("#last-phrase").textContent = `“${heard.texto}”`;
   $("#last-match").textContent = heard.comando
-    ? `→ ${heard.comando} · ${pct}% de semelhança · ${heard.segundos}s para entender`
-    : `→ Nenhum comando reconhecido (${pct}%)`;
-  card.replaceChildren(
+    ? `→ ${heard.comando} · ${how} · ${heard.segundos}s para entender`
+    : `→ Não entendi${heard.fonte ? ` (${heard.fonte})` : ` (${pct}%)`}`;
+  card.replaceChildren(...[
     h("q", {}, heard.texto), h("span", { class: "muted" }, "→"),
     heard.comando
-      ? h("span", { class: "chip" }, icon("comando", 13), heard.comando)
+      ? h("span", { class: "chip" }, icon(heard.resposta ? "fala" : "comando", 13), heard.comando)
       : h("span", { class: "chip none" }, icon("fala", 13), "Não entendi"),
-    h("span", { class: "pct" }, `${pct}%`));
+    heard.fonte ? h("span", { class: "src" }, heard.fonte) : heard.pontuacao != null ? h("span", { class: "pct" }, `${pct}%`) : null,
+    heard.resposta ? h("span", { class: "answer" }, heard.resposta) : null,
+  ].filter(Boolean));  // replaceChildren escreveria "null" na tela
 }
 
 /* Nível do microfone nos anéis do círculo: forte enquanto ouve o comando, suave esperando o “Hey Jarvis”. */
@@ -997,12 +1043,64 @@ async function chooseMic(name) {
 function renderExamples() {
   const box = $("#examples");
   box.replaceChildren();
-  for (const c of state.comandos.filter((c) => c.frases.length).slice(0, 8)) {
+  for (const c of state.comandos.filter((c) => c.frases.length).slice(0, 5)) {
     box.append(h("div", { class: "example" }, h("q", {}, `${wakeName()}… ${c.frases[0]}`), h("span", {}, c.nome)));
   }
   const app = state.comandos.flatMap((c) => c.acoes).find((a) => a.tipo === "app");
-  box.append(h("div", { class: "example" }, h("q", {}, `${wakeName()}… abre o ${app ? app.nome.split(" /")[0] : "Spotify"}`),
-    h("span", {}, "Abre qualquer app instalado")));
+  const free = [
+    [`abre o ${app ? app.nome.split(" /")[0] : "Spotify"}`, "Abre qualquer app instalado"],
+    ["toca Djavan no YouTube", "Toca no YouTube"],
+    ["coloca uma música aleatória", "Mix variado no YouTube"],
+    ["pesquisa a previsão do tempo", "Pesquisa no Google"],
+    ["abre o site do G1", "Abre sites"],
+  ];
+  if (state.config.ia_ativa) free.push(["quanto é 15 vezes 12", "Responde com a IA"]);
+  for (const [phrase, what] of free) {
+    box.append(h("div", { class: "example" }, h("q", {}, `${wakeName()}… ${phrase}`), h("span", {}, what)));
+  }
+}
+
+/* IA dos pedidos livres: modelos do Ollama e se a nuvem/local estão funcionando. */
+async function refreshAI() {
+  state.ia = await call("ai_status");
+  renderAI();
+}
+
+function modelOptions(select, models, current, emptyText) {
+  const list = [...models];
+  if (current && !list.includes(current)) list.unshift(current);
+  const options = list.map((m) => h("option", { value: m }, m === current && !models.includes(m) && state.ia && state.ia.ok ? `${m} (não instalado)` : m));
+  select.replaceChildren(...(options.length ? options : [h("option", { value: "" }, emptyText)]));
+  select.value = current || "";
+}
+
+function renderAI() {
+  const ia = state.ia;
+  const cfg = state.config;
+  modelOptions($("#s-ia-local"), ia ? ia.local || [] : [], cfg.ia_modelo_local || "", "Nenhum modelo local");
+  modelOptions($("#s-ia-nuvem"), ia ? ia.nuvem || [] : [], cfg.ia_modelo_nuvem || "", "Nenhum modelo na nuvem");
+  $("#s-ia-local").disabled = !cfg.ia_ativa;
+  $("#s-ia-nuvem").disabled = !cfg.ia_ativa || !cfg.ia_nuvem;
+  const box = $("#ia-status");
+  let text = "Verificando o Ollama…";
+  let cls = "";
+  if (ia && !ia.ok) {
+    text = `IA indisponível: ${ia.erro}. As regras do JARVIS continuam funcionando.`;
+    cls = "warn";
+  } else if (ia) {
+    text = `Ollama conectado · ${ia.local.length} ${ia.local.length === 1 ? "modelo local" : "modelos locais"}, ${ia.nuvem.length} na nuvem`;
+    cls = "ok";
+  }
+  if (!cfg.ia_ativa) { text = "Pedidos livres desligados: só comandos e regras do JARVIS."; cls = ""; }
+  box.className = "ia-status " + cls;
+  box.replaceChildren(h("i", { class: "dot" }), h("span", {}, text),
+    h("button", { class: "link", onclick: refreshAI }, "Verificar de novo"));
+  const notes = [];
+  if (ia && ia.ok && cfg.ia_ativa) {
+    if (cfg.ia_nuvem && ia.erro_nuvem) notes.push(`Nuvem: ${ia.erro_nuvem}. Usando a IA local por enquanto.`);
+    if (ia.erro_local) notes.push(`Local: ${ia.erro_local}.`);
+  }
+  $("#ia-note").textContent = notes.join(" ");
 }
 
 /* Frase de ativação: “Hey Jarvis” (padrão) ou uma frase própria em português; só a escolhida ativa. */
@@ -1153,6 +1251,7 @@ function renderSettings() {
 
   $("#version").textContent = state.versao ? `JARVIS ${state.versao}` : "";
   $("#side-version").textContent = state.versao ? `JARVIS ${state.versao}` : "";
+  renderAI();
 }
 
 function renderAll() {
@@ -1190,7 +1289,8 @@ window.jarvisEvent = (event) => {
     case "heard":
       state.ultima_fala = value;
       renderHeard();
-      flash(value.comando ? value.comando : `Não entendi: “${value.texto}”`);
+      if (value.resposta) flash(value.resposta.length > 70 ? value.resposta.slice(0, 68) + "…" : value.resposta);
+      else flash(value.comando ? value.comando : `Não entendi: “${value.texto}”`);
       break;
     case "activity":
       log(value);
@@ -1481,8 +1581,12 @@ async function saveSetting(values, message) {
   return true;
 }
 
-$$("[data-setting]").forEach((toggle) => toggle.addEventListener("click", () =>
-  saveSetting({ [toggle.dataset.setting]: !state.config[toggle.dataset.setting] }, "Configuração salva")));
+$$("[data-setting]").forEach((toggle) => toggle.addEventListener("click", async () => {
+  await saveSetting({ [toggle.dataset.setting]: !state.config[toggle.dataset.setting] }, "Configuração salva");
+  if (toggle.dataset.setting === "ia_ativa") renderExamples();
+}));
+$("#s-ia-local").addEventListener("change", (e) => saveSetting({ ia_modelo_local: e.target.value }, "Modelo local salvo"));
+$("#s-ia-nuvem").addEventListener("change", (e) => saveSetting({ ia_modelo_nuvem: e.target.value }, "Modelo na nuvem salvo"));
 $("#s-nome").addEventListener("change", async (e) => { if (await saveSetting({ nome_usuario: e.target.value }, "Nome salvo")) tick(); });
 $("#s-voz").addEventListener("change", (e) => saveSetting({ voz_tts: e.target.value }, "Voz salva"));
 $("#s-whisper").addEventListener("change", (e) => saveSetting({ modelo_whisper: e.target.value }, "Vale na próxima vez que o JARVIS abrir"));
